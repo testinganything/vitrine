@@ -109,10 +109,14 @@ static void runSong(NSString *path, float semitones, NSString *outPath) {
     printf("wrote %s (%+.0f st), underruns %u\n", outPath.UTF8String, semitones, SGTimePitchUnderruns(shifter));
 }
 
-typedef struct { double phase; } Sine;
+typedef struct { double phase; unsigned timestampCalls, hostTimeCalls; } Sine;
 
-static OSStatus sineSource(void *context, UInt32 frames, AudioBufferList *data) {
+static OSStatus sineSource(void *context, const AudioTimeStamp *timestamp, UInt32 frames, AudioBufferList *data) {
     Sine *sine = context;
+    if (timestamp) {
+        sine->timestampCalls++;
+        if (timestamp->mFlags & kAudioTimeStampHostTimeValid) sine->hostTimeCalls++;
+    }
     for (UInt32 i = 0; i < frames; i++) {
         float value = 0.5f * sinf(2 * M_PI * 440 * (sine->phase + i) / kRate);
         for (UInt32 c = 0; c < data->mNumberBuffers; c++) ((float *)data->mBuffers[c].mData)[i] = value;
@@ -132,14 +136,16 @@ static void runPull(float rate, float semitones, bool follows) {
     float *left = calloc(total, sizeof(float)), *right = calloc(total, sizeof(float));
     for (size_t done = 0; done < total; done += 1024) {
         struct { AudioBufferList list; AudioBuffer second; } buffers = {{2, {{1, 4096, left + done}}}, {1, 4096, right + done}};
-        if (SGTimePitchRender(unit, 1024, &buffers.list) != noErr) printf("  render failed\n");
+        AudioTimeStamp timestamp = {.mSampleTime = (Float64)done, .mHostTime = mach_absolute_time(),
+                                    .mFlags = kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid};
+        if (SGTimePitchRender(unit, 1024, &timestamp, &buffers.list) != noErr) printf("  render failed\n");
     }
     double measured = frequency(left + (size_t)kRate, total - (size_t)kRate);
     // Following speed, the pitch rises with the rate, the way a record played faster does.
     double expected = follows && (rate != 1 || semitones == 0) ? 440 * rate : 440 * pow(2, semitones / 12);
     double consumedRate = (double)SGTimePitchConsumed(unit) / total;
-    printf("pull %-10s rate %.2f %+3.0f st: %6.1f Hz (want %6.1f, %+.2f%%), consumed %.3fx, largest pull %u, failures %u\n", follows ? "varispeed" : "stretch", rate, semitones,
-           measured, expected, (measured / expected - 1) * 100, consumedRate, SGTimePitchLargestPull(unit), SGTimePitchFailures(unit));
+    printf("pull %-10s rate %.2f %+3.0f st: %6.1f Hz (want %6.1f, %+.2f%%), consumed %.3fx, largest pull %u, failures %u, source timestamps %u (host-time %u)\n", follows ? "varispeed" : "stretch", rate, semitones,
+           measured, expected, (measured / expected - 1) * 100, consumedRate, SGTimePitchLargestPull(unit), SGTimePitchFailures(unit), sine.timestampCalls, sine.hostTimeCalls);
     free(left);
     free(right);
 }
@@ -178,7 +184,7 @@ static bool runChange(const char *name, Setting before, Setting after, bool want
             if (switched) SGTimePitchReset(unit);
         }
         struct { AudioBufferList list; AudioBuffer second; } buffers = {{2, {{1, 4096, left + done}}}, {1, 4096, right + done}};
-        SGTimePitchRender(unit, 1024, &buffers.list);
+        SGTimePitchRender(unit, 1024, NULL, &buffers.list);
     }
     size_t gap = longestGap(left, total);
     bool resamples = after.follows && (after.rate != 1 || after.semitones == 0);

@@ -23,7 +23,7 @@ enum { kSGTimePitchMaxChannels = 2, kSGTimePitchMaxFrames = 4096 };
 typedef struct SGTimePitch SGTimePitch;
 
 // Fills `data` (the unit's buffers, one per channel) with the next `frames` frames of input.
-typedef OSStatus (*SGTimePitchSource)(void *context, UInt32 frames, AudioBufferList *data);
+typedef OSStatus (*SGTimePitchSource)(void *context, const AudioTimeStamp *timestamp, UInt32 frames, AudioBufferList *data);
 
 // Float, non-interleaved, `channels` of them, at `sampleRate`, in buffers of up to kSGTimePitchMaxFrames
 // frames. With a source it pulls from it, without one it works in place. NULL when the unit could not be
@@ -53,7 +53,9 @@ bool SGTimePitchSwitchPending(const SGTimePitch *unit);
 void SGTimePitchReset(SGTimePitch *unit);
 
 // Pull mode: `frames` frames of output into `data`, float non-interleaved buffers of the unit's channels.
-OSStatus SGTimePitchRender(SGTimePitch *unit, UInt32 frames, AudioBufferList *data);
+// `timestamp` is the downstream render time (NULL for offline/in-place use). The unit keeps its own
+// monotonically increasing sample time while retaining valid host-time and rate information for its source.
+OSStatus SGTimePitchRender(SGTimePitch *unit, UInt32 frames, const AudioTimeStamp *timestamp, AudioBufferList *data);
 
 // In place mode: replaces `frames` samples of each channel with the same sound moved in pitch, the unit's
 // latency later. Returns false, leaving them as they were, when it cannot (too many frames, the unit failed).

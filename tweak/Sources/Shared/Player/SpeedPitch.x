@@ -372,7 +372,7 @@ static bool sg_unitPulled;
 
 // The time and pitch unit's input. It renders only on the music's output, and a change of music takes the
 // unit out first (disengage), so the music here is the output rendering it.
-static OSStatus pullForUnit(void *context, UInt32 frames, AudioBufferList *data) {
+static OSStatus pullForUnit(void *context, const AudioTimeStamp *timestamp, UInt32 frames, AudioBufferList *data) {
     sg_unitPulled = true;
     Output *output = music();
     AudioUnit source = output ? atomic_load(&output->source) : NULL;
@@ -380,7 +380,7 @@ static OSStatus pullForUnit(void *context, UInt32 frames, AudioBufferList *data)
         silence(data);
         return noErr;
     }
-    return pullChain(output, source, NULL, frames, data);
+    return pullChain(output, source, timestamp, frames, data);
 }
 
 static BOOL fitsUnit(const AudioBufferList *data, UInt32 frames, SGTimePitch *unit) {
@@ -409,7 +409,7 @@ static OSStatus feed(void *refCon, AudioUnitRenderActionFlags *flags, const Audi
         // A unit made for another rate passes the sound as it is, until the main thread makes one for the new rate.
         BOOL tried = atomic_load(&sg_engaged) && unit && fitsUnit(data, frames, unit) && SGTimePitchSampleRate(unit) == rateOf(&output->client);
         sg_unitPulled = false;
-        status = tried ? SGTimePitchRender(unit, frames, data) : -1;
+        status = tried ? SGTimePitchRender(unit, frames, timestamp, data) : -1;
         if (status != noErr && tried && sg_unitPulled) {
             // The failed render took the mixer's sound already: a second pull would skip a buffer of the song,
             // so this one is silent instead.

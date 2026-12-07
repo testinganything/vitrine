@@ -36,7 +36,7 @@ static OSStatus input(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
         atomic_store_explicit(&unit->largestPull, frames, memory_order_relaxed);
     }
     atomic_fetch_add_explicit(&unit->consumed, frames, memory_order_relaxed);
-    if (unit->source) return unit->source(unit->context, frames, data);
+    if (unit->source) return unit->source(unit->context, timestamp, frames, data);
 
     uint64_t available = unit->written - unit->read;
     UInt32 served = (UInt32)(available < frames ? available : frames);
@@ -168,11 +168,13 @@ void SGTimePitchReset(SGTimePitch *unit) {
     atomic_store(&unit->resampling, wantsVarispeed(unit));
 }
 
-OSStatus SGTimePitchRender(SGTimePitch *unit, UInt32 frames, AudioBufferList *data) {
+OSStatus SGTimePitchRender(SGTimePitch *unit, UInt32 frames, const AudioTimeStamp *timestamp, AudioBufferList *data) {
     if (!frames || frames > kSGTimePitchMaxFrames) return kAudioUnitErr_TooManyFramesToProcess;
-    AudioTimeStamp timestamp = {.mSampleTime = unit->sampleTime, .mFlags = kAudioTimeStampSampleTimeValid};
+    AudioTimeStamp renderTime = timestamp ? *timestamp : (AudioTimeStamp){0};
+    renderTime.mSampleTime = unit->sampleTime;
+    renderTime.mFlags |= kAudioTimeStampSampleTimeValid;
     AudioUnitRenderActionFlags flags = 0;
-    OSStatus status = AudioUnitRender(atomic_load(&unit->resampling) ? unit->vari : unit->unit, &flags, &timestamp, 0, frames, data);
+    OSStatus status = AudioUnitRender(atomic_load(&unit->resampling) ? unit->vari : unit->unit, &flags, &renderTime, 0, frames, data);
     unit->sampleTime += frames;
     if (status != noErr) atomic_fetch_add_explicit(&unit->failures, 1, memory_order_relaxed);
     return status;
@@ -195,7 +197,7 @@ bool SGTimePitchProcess(SGTimePitch *unit, float *const *channels, UInt32 frames
     for (UInt32 c = 0; c < unit->channels; c++) {
         unit->output.list.mBuffers[c] = (AudioBuffer){1, frames * (UInt32)sizeof(float), unit->outputData[c]};
     }
-    if (SGTimePitchRender(unit, frames, &unit->output.list) != noErr) return false;
+    if (SGTimePitchRender(unit, frames, NULL, &unit->output.list) != noErr) return false;
     for (UInt32 c = 0; c < unit->channels; c++) {
         const float *out = unit->output.list.mBuffers[c].mData;
         if (out) memcpy(channels[c], out, frames * sizeof(float));
